@@ -2,7 +2,6 @@ from abc import ABC, abstractmethod
 from collections import deque
 import os
 
-
 CEDULA_MINIMA = 1
 CEDULA_MAXIMA = 40_000_000
 PREFIJO_CEDULA = "V-"
@@ -10,7 +9,11 @@ CANTIDAD_NOTAS_BASE = 3
 NOTA_INICIAL = 0
 NOTA_MINIMA = 0
 NOTA_MAXIMA = 20
-PROMEDIO_APROBACION_LISTADO = 14
+NOTA_MINIMA_CURSO = 10
+NOTA_MINIMA_DIPLOMADO = 14
+
+
+NOTA_MINIMA_BOOTCAMP = 14
 PROGRAMAS_PERMITIDOS = ("Diplomado", "Curso", "Bootcamp")
 PROGRAMA_POR_DEFECTO = "Curso"
 ESPECIALIDADES_PERMITIDAS = (
@@ -28,8 +31,12 @@ DOMINIOS_CORREO_VALIDOS = (
 ARCHIVO_ALUMNOS = "alumnos.txt"
 ARCHIVO_PROFESORES = "profesores.txt"
 ARCHIVO_CERTIFICADOS = "certificados_pendientes.txt"
-SEPARADOR_CAMPOS = "|"
+SEPARADOR_CAMPOS = ","
 SEPARADOR_NOTAS = ","
+
+
+def _normalizar_numero_nota(valor: float) -> int | float:
+  return int(valor) if float(valor).is_integer() else float(valor)
 
 
 def normalizar_cedula_v(valor: str) -> str:
@@ -117,7 +124,7 @@ class Alumno(Persona):
   ):
     super().__init__(cedula, nombre, correo)
     self.tipo_programa = self._validar_tipo_programa(tipo_programa)
-    self.notas = (
+    self.notas: list[int | float] = (
         self._validar_notas(notas)
         if notas is not None
         else [NOTA_INICIAL for _ in range(CANTIDAD_NOTAS_BASE)]
@@ -134,10 +141,10 @@ class Alumno(Persona):
       )
     return programa_correcto
 
-  def _validar_notas(self, notas: list) -> list:
+  def _validar_notas(self, notas: list) -> list[int | float]:
     if not isinstance(notas, list):
       raise ValueError("Las notas deben ser una lista.")
-    notas_validadas = []
+    notas_validadas: list[int | float] = []
     for n in notas:
       if isinstance(n, bool) or not isinstance(n, (int, float)):
         raise ValueError("Cada nota debe ser un número.")
@@ -146,8 +153,16 @@ class Alumno(Persona):
             f"La nota '{n}' está fuera de rango. Debe estar entre"
             f" {NOTA_MINIMA} y {NOTA_MAXIMA}."
         )
-      notas_validadas.append(int(n) if float(n).is_integer() else float(n))
+      notas_validadas.append(_normalizar_numero_nota(n))
     return notas_validadas
+
+  def actualizar_nota(self, indice: int, nueva_nota: int | float):
+    if not isinstance(self.notas, list) or not self.notas:
+      self.notas = [NOTA_INICIAL for _ in range(CANTIDAD_NOTAS_BASE)]
+    if indice < 0 or indice >= len(self.notas):
+      raise IndexError("Índice de nota fuera de rango.")
+    nota_validada = self._validar_notas([nueva_nota])[0]
+    self.notas[indice] = nota_validada
 
   def calcular_promedio(self) -> float:
     if not self.notas:
@@ -213,7 +228,7 @@ class Curso(ProgramaAcademico):
     if not alumno.notas:
       return False
     promedio = sum(alumno.notas) / len(alumno.notas)
-    return promedio >= 10
+    return promedio >= NOTA_MINIMA_CURSO
 
 
 class Diplomado(ProgramaAcademico):
@@ -222,7 +237,7 @@ class Diplomado(ProgramaAcademico):
     if not alumno.notas:
       return False
     promedio = sum(alumno.notas) / len(alumno.notas)
-    return promedio >= 14
+    return promedio >= NOTA_MINIMA_DIPLOMADO
 
 
 class Bootcamp(ProgramaAcademico):
@@ -230,8 +245,10 @@ class Bootcamp(ProgramaAcademico):
   def evaluar_aprobacion(self, alumno: Alumno) -> bool:
     if not alumno.notas:
       return False
-    promedio = sum(alumno.notas) / len(alumno.notas)
-    return promedio >= 15
+    for nota in alumno.notas:
+      if nota < NOTA_MINIMA_BOOTCAMP:
+        return False
+    return True
 
 
 PROGRAMAS_EVALUADORES = {
@@ -431,23 +448,19 @@ def seleccionar_especialidad() -> str:
     )
 
 
-def pedir_notas(cantidad: int) -> list:
-  notas = []
-  for n in range(1, cantidad + 1):
-    while True:
-      try:
-        val = float(input(f"Nota {n} ({NOTA_MINIMA}-{NOTA_MAXIMA}): "))
-        if val < NOTA_MINIMA or val > NOTA_MAXIMA:
-          print(
-              f"Error: La nota debe estar entre {NOTA_MINIMA} y {NOTA_MAXIMA}"
-              " (sin negativos ni mayor a 20)."
-          )
-          continue
-        notas.append(int(val) if val.is_integer() else val)
-        break
-      except ValueError:
-        print("Ingrese un número válido.")
-  return notas
+def pedir_una_nota() -> int | float:
+  while True:
+    try:
+      val = float(input(f"Ingrese nota ({NOTA_MINIMA}-{NOTA_MAXIMA}): "))
+      if val < NOTA_MINIMA or val > NOTA_MAXIMA:
+        print(
+            f"Error: La nota debe estar entre {NOTA_MINIMA} y {NOTA_MAXIMA}"
+            " (sin negativos ni mayor a 20)."
+        )
+        continue
+      return _normalizar_numero_nota(val)
+    except ValueError:
+      print("Ingrese un número válido.")
 
 
 def registrar_alumno(alumnos: list, profesores: list):
@@ -519,16 +532,29 @@ def registrar_notas_alumno(alumnos: list, pila_notas: PilaHistorial):
     return
 
   alumno = alumnos[idx]
-  notas_anteriores = list(alumno.notas)
-  nuevas_notas = pedir_notas(CANTIDAD_NOTAS_BASE)
+  if not alumno.notas:
+    alumno.notas = [NOTA_INICIAL for _ in range(CANTIDAD_NOTAS_BASE)]
 
-  alumno.notas = nuevas_notas
+  pos = 0
+  for i, nota_actual in enumerate(alumno.notas):
+    if nota_actual == NOTA_INICIAL:
+      pos = i
+      break
+
+  nota_anterior = alumno.notas[pos]
+  nueva_nota = pedir_una_nota()
+  alumno.actualizar_nota(pos, nueva_nota)
+
   pila_notas.apilar({
       "Alumno": alumno,
-      "Notas_anteriores": notas_anteriores,
-      "Notas_nuevas": list(nuevas_notas),
+      "indice": pos,
+      "nota_anterior": nota_anterior,
+      "nota_nueva": alumno.notas[pos],
   })
-  print(f"Notas registradas para {alumno.nombre}: {alumno.notas}")
+  print(
+      f"Nota registrada para {alumno.nombre}: {alumno.notas[pos]}"
+      f" | Notas: {alumno.notas}"
+  )
 
 
 def deshacer_ultimo_registro_nota(
@@ -537,21 +563,26 @@ def deshacer_ultimo_registro_nota(
   ultimo = pila_notas.desapilar()
   if not ultimo:
     print(
-        "\nNo hay registros de notas para deshacer en esta sesión (use la"
-        " opción 3 primero para registrar o modificar notas)."
+        "\nNo hay registros individuales de notas para deshacer en esta sesión"
+        " (use la opción 3 primero para registrar o modificar una nota)."
     )
     return
 
   alumno = ultimo["Alumno"]
-  alumno.notas = ultimo["Notas_anteriores"]
+  indice = ultimo["indice"]
+  nota_anterior = ultimo["nota_anterior"]
+
+  if 0 <= indice < len(alumno.notas):
+    alumno.actualizar_nota(indice, nota_anterior)
+
   if alumnos is not None:
     guardar_alumnos(alumnos)
 
   print(
-      f"\nSe deshizo el último registro de notas de {alumno.nombre}"
+      f"\nSe deshizo la nota #{indice + 1} de {alumno.nombre}"
       f" (C.I: {alumno.cedula})."
   )
-  print(f"Notas restauradas: {alumno.notas}")
+  print(f"Notas actuales: {alumno.notas}")
 
 
 def _formatear_promedio_reporte(promedio: float) -> str:
@@ -590,7 +621,7 @@ def generar_cola_certificados(
 ):
   print("\n*************************************************")
   print("--- Generar cola de Certificados ---")
-  print("1. Analizar alumnos aprobados y exportar certificados")
+  print("1. Analizar alumnos aprobados y exportar certificados ")
   print("2. Atender siguiente certificado en cola")
   print("3. Ver cola actual de certificados")
   sub = input("Seleccione (1-3): ").strip()
@@ -684,7 +715,7 @@ def mostrar_reporte_general(alumnos: list, profesores: list):
   else:
     for idx, a in enumerate(alumnos, start=1):
       promedio = a.calcular_promedio()
-      estado = "Aprobo" if promedio >= PROMEDIO_APROBACION_LISTADO else "Reprobo"
+      estado = "Aprobo" if evaluar_alumno_programa(a) else "Reprobo"
       prom_texto = _formatear_promedio(promedio)
       notas_texto = ", ".join(str(n) for n in a.notas)
 
