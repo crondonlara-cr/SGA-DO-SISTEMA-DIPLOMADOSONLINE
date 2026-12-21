@@ -3,53 +3,72 @@ from collections import deque
 import os
 import tempfile
 
-CEDULA_MINIMA, CEDULA_MAXIMA, PREFIJO_CEDULA = 1, 40_000_000, "V-"
-CANTIDAD_NOTAS_BASE, NOTA_INICIAL, NOTA_MINIMA, NOTA_MAXIMA = 3, 0, 0, 20
-NOTA_MINIMA_CURSO, NOTA_MINIMA_DIPLOMADO, NOTA_MINIMA_BOOTCAMP = 10, 14, 14
+CEDULA_MINIMA = 1
+CEDULA_MAXIMA = 40_000_000
+PREFIJO_CEDULA = "V-"
+CANTIDAD_NOTAS_BASE = 3
+NOTA_INICIAL = 0
+NOTA_MINIMA = 0
+NOTA_MAXIMA = 20
+NOTA_MINIMA_CURSO = 10
+NOTA_MINIMA_DIPLOMADO = 14
+NOTA_MINIMA_BOOTCAMP = 14
+
 PROGRAMAS_PERMITIDOS = ("Curso", "Diplomado", "Bootcamp")
 PROGRAMA_POR_DEFECTO = "Curso"
-ESPECIALIDADES_PERMITIDAS = ("Ingeniero", "Licenciado", "TSU")
-DOMINIOS_CORREO_VALIDOS = ("gmail.com", "hotmail.com", "outlook.com")
+ESPECIALIDADES_PERMITIDAS = (
+    "Ingeniero",
+    "Licenciado",
+    "TSU",
+)
+
+DOMINIOS_CORREO_VALIDOS = (
+    "gmail.com",
+    "hotmail.com",
+    "outlook.com",
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ARCHIVO_ALUMNOS = os.path.join(BASE_DIR, "alumnos.txt")
 ARCHIVO_PROFESORES = os.path.join(BASE_DIR, "profesores.txt")
 ARCHIVO_CERTIFICADOS = os.path.join(BASE_DIR, "certificados_pendientes.txt")
-SEPARADOR_CAMPOS = SEPARADOR_NOTAS = ","
+SEPARADOR_CAMPOS = ","
+SEPARADOR_NOTAS = ","
 
-_MTIMES: dict[str, int | None] = {ARCHIVO_ALUMNOS: None, ARCHIVO_PROFESORES: None}
+_MTIME_ALUMNOS: int | None = None
+_MTIME_PROFESORES: int | None = None
 
 
-def _norm_nota(valor: float) -> int | float:
+def _normalizar_numero_nota(valor: float) -> int | float:
   return int(valor) if float(valor).is_integer() else float(valor)
 
 
-def _mtime_ns(ruta: str) -> int | None:
+def _obtener_mtime_ns(ruta_archivo: str) -> int | None:
   try:
-    return os.stat(ruta).st_mtime_ns
+    return os.stat(ruta_archivo).st_mtime_ns
   except OSError:
     return None
 
 
-def _escribir_atomico_texto(ruta: str, contenido: str) -> None:
-  directorio = os.path.dirname(os.path.abspath(ruta)) or "."
+def _escribir_atomico_texto(ruta_archivo: str, contenido: str) -> None:
+  directorio = os.path.dirname(os.path.abspath(ruta_archivo)) or "."
   os.makedirs(directorio, exist_ok=True)
-  fd, tmp = tempfile.mkstemp(prefix=".tmp_", suffix=".txt", dir=directorio)
+  fd, ruta_temporal = tempfile.mkstemp(prefix=".tmp_", suffix=".txt", dir=directorio)
   try:
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-      f.write(contenido)
-      f.flush()
-      os.fsync(f.fileno())
-    os.replace(tmp, ruta)
-    dfd = os.open(directorio, os.O_RDONLY)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as archivo:
+      archivo.write(contenido)
+      archivo.flush()
+      os.fsync(archivo.fileno())
+    os.replace(ruta_temporal, ruta_archivo)
+    dir_fd = os.open(directorio, os.O_RDONLY)
     try:
-      os.fsync(dfd)
+      os.fsync(dir_fd)
     finally:
-      os.close(dfd)
+      os.close(dir_fd)
   except Exception:
-    if os.path.exists(tmp):
+    if os.path.exists(ruta_temporal):
       try:
-        os.remove(tmp)
+        os.remove(ruta_temporal)
       except OSError:
         pass
     raise
@@ -62,51 +81,87 @@ def normalizar_cedula_v(valor: str) -> str:
   if texto.lower().startswith("v-"):
     texto = texto[2:].strip()
   if not texto.isdigit():
-    raise ValueError("La cédula solo debe contener números positivos.")
-  num = int(texto)
-  if not (CEDULA_MINIMA <= num <= CEDULA_MAXIMA):
-    raise ValueError(f"La cédula debe estar entre {CEDULA_MINIMA} y {CEDULA_MAXIMA}.")
-  return f"{PREFIJO_CEDULA}{num}"
+    raise ValueError(
+        "La cédula solo debe contener números positivos (sin negativos,"
+        " texto ni caracteres especiales)."
+    )
+  numero_cedula = int(texto)
+  if numero_cedula < CEDULA_MINIMA or numero_cedula > CEDULA_MAXIMA:
+    raise ValueError(
+        f"La cédula debe estar entre {CEDULA_MINIMA} y {CEDULA_MAXIMA}."
+    )
+  return f"{PREFIJO_CEDULA}{numero_cedula}"
 
 
 def validar_texto_coherente(valor: str, campo: str, min_letras: int = 2) -> str:
   if not isinstance(valor, str):
     raise ValueError(f"El campo '{campo}' debe ser una cadena de texto.")
-  limpio = " ".join(valor.strip().split())
-  if not limpio or any(not (c.isalpha() or c.isspace()) for c in limpio):
-    raise ValueError(f"El campo '{campo}' solo debe contener letras y espacios.")
-  if sum(c.isalpha() for c in limpio) < min_letras:
-    raise ValueError(f"El campo '{campo}' debe tener al menos {min_letras} letras.")
-  return limpio
+  texto_correcto = " ".join(valor.strip().split())
+  if not texto_correcto:
+    raise ValueError(f"El campo '{campo}' no puede estar vacío.")
+  for caracter in texto_correcto:
+    if not (caracter.isalpha() or caracter.isspace()):
+      raise ValueError(
+          f"El campo '{campo}' solo debe contener letras y espacios (sin"
+          " números ni caracteres especiales)."
+      )
+  cantidad_letras = sum(1 for c in texto_correcto if c.isalpha())
+  if cantidad_letras < min_letras:
+    raise ValueError(
+        f"El campo '{campo}' debe tener al menos {min_letras} letras para ser"
+        " coherente."
+    )
+  return texto_correcto
 
 
 def validar_correo_texto(valor: str) -> str:
   if not isinstance(valor, str):
     raise ValueError("El correo debe ser una cadena de texto.")
-  correo = valor.strip().lower()
-  if not correo or any(c.isspace() for c in correo) or correo.count("@") != 1:
-    raise ValueError("Correo inválido.")
-  usuario, dominio = correo.split("@")
+  correo_correcto = valor.strip().lower()
+  if not correo_correcto or any(c.isspace() for c in correo_correcto):
+    raise ValueError(
+        "El correo no puede estar vacío ni contener espacios en blanco."
+    )
+  if correo_correcto.count("@") != 1:
+    raise ValueError("El correo debe contener un único '@'.")
+
+  usuario, dominio = correo_correcto.split("@")
   if not usuario or dominio not in DOMINIOS_CORREO_VALIDOS:
-    raise ValueError(f"Use un dominio válido ({', '.join(DOMINIOS_CORREO_VALIDOS)}).")
-  return correo
+    raise ValueError(
+        "Correo inválido. Use un dominio válido"
+        f" ({', '.join(DOMINIOS_CORREO_VALIDOS)})."
+    )
+  return correo_correcto
 
 
 def validar_materia_texto(valor: str) -> str:
   if not isinstance(valor, str):
     raise ValueError("El campo 'materia' debe ser una cadena de texto.")
-  limpia = " ".join(valor.strip().split())
-  if not limpia or SEPARADOR_CAMPOS in limpia:
-    raise ValueError("Materia inválida.")
-  return limpia
+  materia_limpia = " ".join(valor.strip().split())
+  if not materia_limpia:
+    raise ValueError("El campo 'materia' no puede estar vacío.")
+  if SEPARADOR_CAMPOS in materia_limpia:
+    raise ValueError(
+        f"El campo 'materia' no puede contener '{SEPARADOR_CAMPOS}'."
+    )
+  return materia_limpia
 
 
 class Persona:
 
   def __init__(self, cedula: str, nombre: str, correo: str):
-    self.cedula = normalizar_cedula_v(cedula)
-    self.nombre = validar_texto_coherente(nombre, "nombre", min_letras=2)
-    self.correo = validar_correo_texto(correo)
+    self.cedula = self._validar_cedula(cedula)
+    self.nombre = self._validar_nombre(nombre)
+    self.correo = self._validar_correo(correo)
+
+  def _validar_cedula(self, valor: str) -> str:
+    return normalizar_cedula_v(valor)
+
+  def _validar_nombre(self, valor: str) -> str:
+    return validar_texto_coherente(valor, "nombre", min_letras=2)
+
+  def _validar_correo(self, valor: str) -> str:
+    return validar_correo_texto(valor)
 
 
 class Alumno(Persona):
@@ -121,128 +176,183 @@ class Alumno(Persona):
       notas_registradas: int | None = None,
   ):
     super().__init__(cedula, nombre, correo)
-    prog = tipo_programa.strip().capitalize() if isinstance(tipo_programa, str) else ""
-    if prog not in PROGRAMAS_PERMITIDOS:
-      raise ValueError(f"Programa inválido '{tipo_programa}'.")
-    self.tipo_programa = prog
-    self.notas = (
+    self.tipo_programa = self._validar_tipo_programa(tipo_programa)
+    self.notas: list[int | float] = (
         self._validar_notas(notas)
         if notas is not None
-        else [NOTA_INICIAL] * CANTIDAD_NOTAS_BASE
+        else [NOTA_INICIAL for _ in range(CANTIDAD_NOTAS_BASE)]
     )
-    self.notas_registradas = (
-        sum(1 for n in self.notas if n > NOTA_INICIAL)
-        if notas_registradas is None
-        else max(0, min(CANTIDAD_NOTAS_BASE, notas_registradas))
-    )
+    if notas_registradas is None:
+      self.notas_registradas = sum(1 for n in self.notas if n > NOTA_INICIAL)
+    else:
+      self.notas_registradas = max(0, min(CANTIDAD_NOTAS_BASE, notas_registradas))
+
+  def _validar_tipo_programa(self, valor: str) -> str:
+    if not isinstance(valor, str):
+      raise ValueError("El tipo de programa debe ser texto.")
+    programa_correcto = valor.strip().capitalize()
+    if programa_correcto not in PROGRAMAS_PERMITIDOS:
+      raise ValueError(
+          f"Programa inválido '{valor}'. Solo se permite:"
+          f" {', '.join(PROGRAMAS_PERMITIDOS)}."
+      )
+    return programa_correcto
 
   def _validar_notas(self, notas: list) -> list[int | float]:
     if not isinstance(notas, list):
       raise ValueError("Las notas deben ser una lista.")
-    validadas: list[int | float] = []
+    notas_validadas: list[int | float] = []
     for n in notas:
       if isinstance(n, bool) or not isinstance(n, (int, float)):
         raise ValueError("Cada nota debe ser un número.")
-      if not (NOTA_MINIMA <= n <= NOTA_MAXIMA):
-        raise ValueError(f"La nota '{n}' está fuera de rango.")
-      validadas.append(_norm_nota(n))
-    validadas.extend([NOTA_INICIAL] * max(0, CANTIDAD_NOTAS_BASE - len(validadas)))
-    return validadas[:CANTIDAD_NOTAS_BASE]
+      if n < NOTA_MINIMA or n > NOTA_MAXIMA:
+        raise ValueError(
+            f"La nota '{n}' está fuera de rango. Debe estar entre"
+            f" {NOTA_MINIMA} y {NOTA_MAXIMA}."
+        )
+      notas_validadas.append(_normalizar_numero_nota(n))
+    while len(notas_validadas) < CANTIDAD_NOTAS_BASE:
+      notas_validadas.append(NOTA_INICIAL)
+    return notas_validadas[:CANTIDAD_NOTAS_BASE]
 
   def actualizar_nota(self, indice: int, nueva_nota: int | float):
-    if not self.notas:
-      self.notas = [NOTA_INICIAL] * CANTIDAD_NOTAS_BASE
-    if not (0 <= indice < len(self.notas)):
+    if not isinstance(self.notas, list) or not self.notas:
+      self.notas = [NOTA_INICIAL for _ in range(CANTIDAD_NOTAS_BASE)]
+    if indice < 0 or indice >= len(self.notas):
       raise IndexError("Índice de nota fuera de rango.")
-    self.notas[indice] = self._validar_notas([nueva_nota])[0]
+    nota_validada = self._validar_notas([nueva_nota])[0]
+    self.notas[indice] = nota_validada
 
   def calcular_promedio(self) -> float:
-    return sum(self.notas) / len(self.notas) if self.notas else 0.0
+    if not self.notas:
+      return 0.0
+    return sum(self.notas) / len(self.notas)
 
 
 class Profesor(Persona):
 
-  def __init__(self, cedula: str, nombre: str, correo: str, especialidad: str, materia: str):
+  def __init__(
+      self,
+      cedula: str,
+      nombre: str,
+      correo: str,
+      especialidad: str,
+      materia: str,
+  ):
     super().__init__(cedula, nombre, correo)
-    limpio = especialidad.strip() if isinstance(especialidad, str) else ""
-    esp = next((e for e in ESPECIALIDADES_PERMITIDAS if e.lower() == limpio.lower()), None)
-    if esp is None:
-      raise ValueError("Especialidad inválida.")
-    self.especialidad = esp
-    self.materia = validar_materia_texto(materia)
+    self.especialidad = self._validar_especialidad(especialidad)
+    self.materia = self._validar_materia(materia)
+
+  def _validar_especialidad(self, valor: str) -> str:
+    if not isinstance(valor, str):
+      raise ValueError("La especialidad debe ser un texto.")
+    limpio = valor.strip()
+    for esp in ESPECIALIDADES_PERMITIDAS:
+      if limpio.lower() == esp.lower():
+        return esp
+    raise ValueError(
+        "Especialidad inválida. Elija una opción válida:"
+        f" {', '.join(ESPECIALIDADES_PERMITIDAS)}."
+    )
+
+  def _validar_materia(self, valor: str) -> str:
+    return validar_materia_texto(valor)
 
 
 class ProgramaAcademico(ABC):
 
   def __init__(self, codigo: str, nombre: str, duracion_horas: int):
-    self.codigo, self.nombre, self.duracion_horas = codigo, nombre, duracion_horas
+    self.codigo = codigo
+    self.nombre = nombre
+    self.duracion_horas = duracion_horas
 
   @abstractmethod
   def evaluar_aprobacion(self, alumno: Alumno) -> bool:
     pass
 
 
-class _ProgramaPromedio(ProgramaAcademico):
-
-  def __init__(self, codigo: str, nombre: str, duracion_horas: int, minimo: float):
-    super().__init__(codigo, nombre, duracion_horas)
-    self.minimo = minimo
+class Curso(ProgramaAcademico):
 
   def evaluar_aprobacion(self, alumno: Alumno) -> bool:
-    return alumno.notas_registradas >= CANTIDAD_NOTAS_BASE and alumno.calcular_promedio() >= self.minimo
+    if alumno.notas_registradas < CANTIDAD_NOTAS_BASE:
+      return False
+    promedio = sum(alumno.notas) / len(alumno.notas)
+    return promedio >= NOTA_MINIMA_CURSO
+
+
+class Diplomado(ProgramaAcademico):
+
+  def evaluar_aprobacion(self, alumno: Alumno) -> bool:
+    if alumno.notas_registradas < CANTIDAD_NOTAS_BASE:
+      return False
+    promedio = sum(alumno.notas) / len(alumno.notas)
+    return promedio >= NOTA_MINIMA_DIPLOMADO
 
 
 class Bootcamp(ProgramaAcademico):
 
   def evaluar_aprobacion(self, alumno: Alumno) -> bool:
-    return alumno.notas_registradas >= CANTIDAD_NOTAS_BASE and all(
-        n >= NOTA_MINIMA_BOOTCAMP for n in alumno.notas
-    )
+    if alumno.notas_registradas < CANTIDAD_NOTAS_BASE:
+      return False
+    for nota in alumno.notas:
+      if nota < NOTA_MINIMA_BOOTCAMP:
+        return False
+    return True
 
 
-PROGRAMAS_EVALUADORES: dict[str, ProgramaAcademico] = {
-    "Curso": _ProgramaPromedio("CUR-01", "Curso General", 40, NOTA_MINIMA_CURSO),
-    "Diplomado": _ProgramaPromedio("DIP-01", "Diplomado Especializado", 120, NOTA_MINIMA_DIPLOMADO),
+PROGRAMAS_EVALUADORES = {
+    "Curso": Curso("CUR-01", "Curso General", 40),
+    "Diplomado": Diplomado("DIP-01", "Diplomado Especializado", 120),
     "Bootcamp": Bootcamp("BTC-01", "Bootcamp Intensivo", 160),
 }
 
 
 def evaluar_alumno_programa(alumno: Alumno) -> bool:
-  ev = PROGRAMAS_EVALUADORES.get(alumno.tipo_programa)
-  return ev.evaluar_aprobacion(alumno) if ev else False
+  evaluador = PROGRAMAS_EVALUADORES.get(alumno.tipo_programa)
+  if evaluador is None:
+    return False
+  return evaluador.evaluar_aprobacion(alumno)
 
 
-class _EstructuraLineal:
+class PilaHistorial:
 
   def __init__(self):
     self._elementos = deque()
-
-  def esta_vacia(self) -> bool:
-    return not self._elementos
-
-
-class PilaHistorial(_EstructuraLineal):
 
   def apilar(self, registro):
     self._elementos.append(registro)
 
   def desapilar(self):
-    return self._elementos.pop() if self._elementos else None
+    if self.esta_vacia():
+      return None
+    return self._elementos.pop()
 
   def ver_tope(self):
-    return self._elementos[-1] if self._elementos else None
+    if self.esta_vacia():
+      return None
+    return self._elementos[-1]
+
+  def esta_vacia(self) -> bool:
+    return len(self._elementos) == 0
 
 
-class ColaSolicitudes(_EstructuraLineal):
+class ColaSolicitudes:
+
+  def __init__(self):
+    self._elementos = deque()
 
   def encolar(self, item):
     self._elementos.append(item)
 
   def desencolar(self):
-    return self._elementos.popleft() if self._elementos else None
+    if self.esta_vacia():
+      return None
+    return self._elementos.popleft()
 
   def ver_frente(self):
-    return self._elementos[0] if self._elementos else None
+    if self.esta_vacia():
+      return None
+    return self._elementos[0]
 
   def listar_todos(self) -> list:
     return list(self._elementos)
@@ -250,305 +360,606 @@ class ColaSolicitudes(_EstructuraLineal):
   def limpiar(self):
     self._elementos.clear()
 
-
-def _guardar_registros(ruta: str, lineas: list[str]) -> None:
-  contenido = ("\n".join(lineas) + "\n") if lineas else ""
-  _escribir_atomico_texto(ruta, contenido)
-  if ruta in _MTIMES:
-    _MTIMES[ruta] = _mtime_ns(ruta)
+  def esta_vacia(self) -> bool:
+    return len(self._elementos) == 0
 
 
 def guardar_alumnos(alumnos: list, ruta_archivo: str = ARCHIVO_ALUMNOS):
-  lineas = [
-      SEPARADOR_CAMPOS.join([
-          a.cedula,
-          a.nombre,
-          a.correo,
-          a.tipo_programa,
-          SEPARADOR_NOTAS.join(str(n) for n in a.notas),
-          str(a.notas_registradas),
-      ])
-      for a in alumnos
-  ]
-  _guardar_registros(ruta_archivo, lineas)
+  global _MTIME_ALUMNOS
+  lineas = []
+  for alumno in alumnos:
+    notas_texto = SEPARADOR_NOTAS.join(str(n) for n in alumno.notas)
+    linea = SEPARADOR_CAMPOS.join([
+        alumno.cedula,
+        alumno.nombre,
+        alumno.correo,
+        alumno.tipo_programa,
+        notas_texto,
+        str(alumno.notas_registradas),
+    ])
+    lineas.append(linea)
+  contenido = ("\n".join(lineas) + "\n") if lineas else ""
+  _escribir_atomico_texto(ruta_archivo, contenido)
+  if ruta_archivo == ARCHIVO_ALUMNOS:
+    _MTIME_ALUMNOS = _obtener_mtime_ns(ruta_archivo)
 
 
 def cargar_alumnos(ruta_archivo: str = ARCHIVO_ALUMNOS) -> list:
-  if not os.path.exists(ruta_archivo):
-    return []
   alumnos = []
-  with open(ruta_archivo, "r", encoding="utf-8") as f:
-    for linea in f:
-      partes = linea.strip().split(SEPARADOR_CAMPOS)
+  if not os.path.exists(ruta_archivo):
+    return alumnos
+
+  with open(ruta_archivo, "r", encoding="utf-8") as archivo:
+    for linea in archivo:
+      linea = linea.strip()
+      if not linea:
+        continue
+      partes = linea.split(SEPARADOR_CAMPOS)
       if len(partes) < 5:
         continue
-      notas = [
-          float(v) if "." in v else int(v)
-          for item in (partes[4:7] if len(partes) >= 7 else partes[4:])
-          for v in (x.strip() for x in str(item).split(SEPARADOR_NOTAS))
-          if v
-      ][:CANTIDAD_NOTAS_BASE]
-      conteo_raw = partes[7].strip() if len(partes) >= 8 else ""
-      registradas = int(conteo_raw) if conteo_raw.isdigit() else None
+      cedula = partes[0]
+      nombre = partes[1]
+      correo = partes[2]
+      tipo_programa = partes[3]
+      notas_raw = partes[4:7] if len(partes) >= 7 else partes[4:]
+      conteo_raw = partes[7] if len(partes) >= 8 else None
+
+      notas = []
+      for item in notas_raw:
+        for valor in str(item).split(SEPARADOR_NOTAS):
+          valor = valor.strip()
+          if valor:
+            notas.append(float(valor) if "." in valor else int(valor))
+      notas = notas[:CANTIDAD_NOTAS_BASE]
+
+      registradas = None
+      if conteo_raw is not None and conteo_raw.strip().isdigit():
+        registradas = int(conteo_raw.strip())
+
       try:
-        alumnos.append(Alumno(partes[0], partes[1], partes[2], partes[3], notas, registradas))
+        alumnos.append(
+            Alumno(cedula, nombre, correo, tipo_programa, notas, registradas)
+        )
       except ValueError:
         continue
   return alumnos
 
 
 def guardar_profesores(profesores: list, ruta_archivo: str = ARCHIVO_PROFESORES):
-  lineas = [
-      SEPARADOR_CAMPOS.join([p.cedula, p.nombre, p.correo, p.especialidad, p.materia])
-      for p in profesores
-  ]
-  _guardar_registros(ruta_archivo, lineas)
+  global _MTIME_PROFESORES
+  lineas = []
+  for prof in profesores:
+    linea = SEPARADOR_CAMPOS.join([
+        prof.cedula,
+        prof.nombre,
+        prof.correo,
+        prof.especialidad,
+        prof.materia,
+    ])
+    lineas.append(linea)
+  contenido = ("\n".join(lineas) + "\n") if lineas else ""
+  _escribir_atomico_texto(ruta_archivo, contenido)
+  if ruta_archivo == ARCHIVO_PROFESORES:
+    _MTIME_PROFESORES = _obtener_mtime_ns(ruta_archivo)
 
 
 def cargar_profesores(ruta_archivo: str = ARCHIVO_PROFESORES) -> list:
-  if not os.path.exists(ruta_archivo):
-    return []
   profesores = []
-  with open(ruta_archivo, "r", encoding="utf-8") as f:
-    for linea in f:
-      partes = linea.strip().split(SEPARADOR_CAMPOS)
+  if not os.path.exists(ruta_archivo):
+    return profesores
+
+  with open(ruta_archivo, "r", encoding="utf-8") as archivo:
+    for linea in archivo:
+      linea = linea.strip()
+      if not linea:
+        continue
+      partes = linea.split(SEPARADOR_CAMPOS)
       if len(partes) < 5:
         continue
+      cedula, nombre, correo, especialidad, materia = partes[:5]
       try:
-        profesores.append(Profesor(*partes[:5]))
+        profesores.append(
+            Profesor(cedula, nombre, correo, especialidad, materia)
+        )
       except ValueError:
         continue
   return profesores
 
 
-def sincronizar_estado_archivos(alumnos: list, profesores: list, forzar: bool = False) -> bool:
+def sincronizar_estado_archivos(
+    alumnos: list, profesores: list, forzar: bool = False
+) -> bool:
+  global _MTIME_ALUMNOS, _MTIME_PROFESORES
   recargado = False
-  for ruta, destino, cargador in (
-      (ARCHIVO_ALUMNOS, alumnos, cargar_alumnos),
-      (ARCHIVO_PROFESORES, profesores, cargar_profesores),
-  ):
-    mtime = _mtime_ns(ruta)
-    if forzar or (mtime is not None and mtime != _MTIMES[ruta]):
-      destino[:] = cargador(ruta)
-      _MTIMES[ruta] = mtime
-      recargado = True
+
+  mtime_a = _obtener_mtime_ns(ARCHIVO_ALUMNOS)
+  if forzar or (mtime_a is not None and mtime_a != _MTIME_ALUMNOS):
+    alumnos[:] = cargar_alumnos(ARCHIVO_ALUMNOS)
+    _MTIME_ALUMNOS = mtime_a
+    recargado = True
+
+  mtime_p = _obtener_mtime_ns(ARCHIVO_PROFESORES)
+  if forzar or (mtime_p is not None and mtime_p != _MTIME_PROFESORES):
+    profesores[:] = cargar_profesores(ARCHIVO_PROFESORES)
+    _MTIME_PROFESORES = mtime_p
+    recargado = True
+
   return recargado
 
 
-def _pedir_validado(prompt: str, validador):
+def validar_cedula_unica(cedula: str, alumnos: list, profesores: list):
+  cedula_correcta = normalizar_cedula_v(cedula)
+  for a in alumnos:
+    if a.cedula == cedula_correcta:
+      raise ValueError(
+          f"Error: Ya existe un alumno registrado con la cédula"
+          f" '{cedula_correcta}' ({a.nombre})."
+      )
+  for p in profesores:
+    if p.cedula == cedula_correcta:
+      raise ValueError(
+          f"Error: Ya existe un profesor registrado con la cédula"
+          f" '{cedula_correcta}' ({p.nombre})."
+      )
+
+
+def _pedir_cedula_unica(alumnos: list, profesores: list) -> str:
   while True:
+    cedula = input("Cédula: ").strip()
     try:
-      return validador(input(prompt).strip())
+      validar_cedula_unica(cedula, alumnos, profesores)
+      return normalizar_cedula_v(cedula)
     except ValueError as err:
       print(err)
 
 
-def _pedir_menu(titulo: str, opciones: dict[str, str]) -> str:
+def _pedir_nombre() -> str:
   while True:
-    print(titulo)
-    for k, v in opciones.items():
-      print(f"  {k}. {v}")
-    eleccion = input(f"Opción ({'/'.join(opciones)}): ").strip()
+    nombre = input("Nombre: ").strip()
+    try:
+      return validar_texto_coherente(nombre, "nombre", min_letras=2)
+    except ValueError as err:
+      print(err)
+
+
+def _pedir_correo() -> str:
+  while True:
+    correo = input("Correo: ").strip()
+    try:
+      return validar_correo_texto(correo)
+    except ValueError as err:
+      print(err)
+
+
+def _pedir_materia() -> str:
+  while True:
+    materia = input("Materia: ").strip()
+    try:
+      return validar_materia_texto(materia)
+    except ValueError as err:
+      print(err)
+
+
+def seleccionar_tipo_programa() -> str:
+  opciones = {
+      "1": "Curso",
+      "2": "Diplomado",
+      "3": "Bootcamp",
+  }
+  while True:
+    print("Seleccione el tipo de programa:")
+    print("  1. Curso")
+    print("  2. Diplomado")
+    print("  3. Bootcamp")
+    eleccion = input("Opción (1, 2 o 3): ").strip()
     if eleccion in opciones:
       return opciones[eleccion]
-    print("Error: Opción inválida.")
+    print(
+        "Error: Solo debe ingresar el número 1, 2 o 3 (sin letras ni"
+        " caracteres)."
+    )
 
 
-def validar_cedula_unica(cedula: str, alumnos: list, profesores: list):
-  norm = normalizar_cedula_v(cedula)
-  for grupo, rol in ((alumnos, "alumno"), (profesores, "profesor")):
-    for persona in grupo:
-      if persona.cedula == norm:
-        raise ValueError(f"Error: Ya existe un {rol} con cédula '{norm}' ({persona.nombre}).")
+def seleccionar_especialidad() -> str:
+  opciones = {
+      "1": "Ingeniero",
+      "2": "Licenciado",
+      "3": "TSU",
+  }
+  while True:
+    print("Seleccione la especialidad:")
+    print("  1. Ingeniero")
+    print("  2. Licenciado")
+    print("  3. TSU")
+    eleccion = input("Opción (1 a 3): ").strip()
+    if eleccion in opciones:
+      return opciones[eleccion]
+    print(
+        "Error: Solo debe ingresar un número del 1 al 3 (sin letras, signos ni"
+        " otros números)."
+    )
 
 
 def pedir_una_nota(numero_nota: int) -> int | float:
   while True:
     try:
-      val = float(input(f"Ingrese nota #{numero_nota} de {CANTIDAD_NOTAS_BASE} ({NOTA_MINIMA}-{NOTA_MAXIMA}): "))
-      if NOTA_MINIMA <= val <= NOTA_MAXIMA:
-        return _norm_nota(val)
-      print(f"Error: La nota debe estar entre {NOTA_MINIMA} y {NOTA_MAXIMA}.")
+      val = float(
+          input(
+              f"Ingrese nota #{numero_nota} de {CANTIDAD_NOTAS_BASE}"
+              f" ({NOTA_MINIMA}-{NOTA_MAXIMA}): "
+          )
+      )
+      if val < NOTA_MINIMA or val > NOTA_MAXIMA:
+        print(
+            f"Error: La nota debe estar entre {NOTA_MINIMA} y {NOTA_MAXIMA}"
+            " (sin negativos ni mayor a 20)."
+        )
+        continue
+      return _normalizar_numero_nota(val)
     except ValueError:
       print("Ingrese un número válido.")
 
 
 def registrar_alumno(alumnos: list, profesores: list):
   sincronizar_estado_archivos(alumnos, profesores)
-  cedula = _pedir_validado("Cédula: ", lambda v: (validar_cedula_unica(v, alumnos, profesores), normalizar_cedula_v(v))[1])
-  nombre = _pedir_validado("Nombre: ", lambda v: validar_texto_coherente(v, "nombre", 2))
-  correo = _pedir_validado("Correo: ", validar_correo_texto)
-  tipo = _pedir_menu("Seleccione el tipo de programa:", {"1": "Curso", "2": "Diplomado", "3": "Bootcamp"})
-  alumnos.append(Alumno(cedula, nombre, correo, tipo))
+  cedula = _pedir_cedula_unica(alumnos, profesores)
+  nombre = _pedir_nombre()
+  correo = _pedir_correo()
+  tipo = seleccionar_tipo_programa()
+
+  nuevo_alumno = Alumno(cedula, nombre, correo, tipo)
+  alumnos.append(nuevo_alumno)
   guardar_alumnos(alumnos)
   print(f"Alumno registrado y guardado en '{ARCHIVO_ALUMNOS}'.")
 
 
 def registrar_profesor(alumnos: list, profesores: list):
   sincronizar_estado_archivos(alumnos, profesores)
-  cedula = _pedir_validado("Cédula: ", lambda v: (validar_cedula_unica(v, alumnos, profesores), normalizar_cedula_v(v))[1])
-  nombre = _pedir_validado("Nombre: ", lambda v: validar_texto_coherente(v, "nombre", 2))
-  correo = _pedir_validado("Correo: ", validar_correo_texto)
-  esp = _pedir_menu("Seleccione la especialidad:", {"1": "Ingeniero", "2": "Licenciado", "3": "TSU"})
-  materia = _pedir_validado("Materia: ", validar_materia_texto)
-  profesores.append(Profesor(cedula, nombre, correo, esp, materia))
+  cedula = _pedir_cedula_unica(alumnos, profesores)
+  nombre = _pedir_nombre()
+  correo = _pedir_correo()
+  especialidad = seleccionar_especialidad()
+  materia = _pedir_materia()
+
+  nuevo_profesor = Profesor(cedula, nombre, correo, especialidad, materia)
+  profesores.append(nuevo_profesor)
   guardar_profesores(profesores)
   print(f"Profesor registrado y guardado en '{ARCHIVO_PROFESORES}'.")
 
 
-def registrar_notas_alumno(alumnos: list, pila_notas: PilaHistorial, profesores: list | None = None):
+def _buscar_alumno_por_cedula(alumnos: list, cedula_raw: str) -> Alumno | None:
+  cedula_normalizada = normalizar_cedula_v(cedula_raw)
+  for alumno in alumnos:
+    if alumno.cedula == cedula_normalizada:
+      return alumno
+  return None
+
+
+def registrar_notas_alumno(
+    alumnos: list, pila_notas: PilaHistorial, profesores: list | None = None
+):
   if profesores is not None:
     sincronizar_estado_archivos(alumnos, profesores)
   if not alumnos:
     print("\nNo hay alumnos registrados (0).")
     return
+
   print(f"\nAlumnos registrados: {len(alumnos)}")
+
   while True:
+    cedula_input = input(
+        "Ingrese la cédula del alumno (Ejemplo: V-12345678): "
+    ).strip()
     try:
-      norm = normalizar_cedula_v(input("Ingrese la cédula del alumno (Ejemplo: V-12345678): ").strip())
+      alumno = _buscar_alumno_por_cedula(alumnos, cedula_input)
     except ValueError as err:
       print(err)
       continue
-    alumno = next((a for a in alumnos if a.cedula == norm), None)
+
     if alumno is None:
       print("No se encontró ningún alumno con esa cédula.")
       continue
     break
 
+  if not alumno.notas:
+    alumno.notas = [NOTA_INICIAL for _ in range(CANTIDAD_NOTAS_BASE)]
+
   if alumno.notas_registradas >= CANTIDAD_NOTAS_BASE:
-    print(f"\nEl alumno {alumno.nombre} ({alumno.cedula}) ya tiene sus {CANTIDAD_NOTAS_BASE} notas completas: {alumno.notas}")
+    print(
+        f"\nEl alumno {alumno.nombre} ({alumno.cedula}) ya tiene sus"
+        f" {CANTIDAD_NOTAS_BASE} notas completas: {alumno.notas}"
+    )
     return
 
   pos = alumno.notas_registradas
-  anterior = alumno.notas[pos]
-  alumno.actualizar_nota(pos, pedir_una_nota(pos + 1))
+  nota_anterior = alumno.notas[pos]
+  nueva_nota = pedir_una_nota(pos + 1)
+
+  alumno.actualizar_nota(pos, nueva_nota)
   alumno.notas_registradas = pos + 1
   guardar_alumnos(alumnos)
-  pila_notas.apilar({"cedula": alumno.cedula, "indice": pos, "nota_anterior": anterior, "conteo_anterior": pos, "nota_nueva": alumno.notas[pos]})
-  print(f"Nota #{pos + 1} guardada para {alumno.nombre} ({alumno.cedula}): {alumno.notas[pos]} | Notas: {alumno.notas}")
+
+  pila_notas.apilar({
+      "cedula": alumno.cedula,
+      "indice": pos,
+      "nota_anterior": nota_anterior,
+      "conteo_anterior": pos,
+      "nota_nueva": alumno.notas[pos],
+  })
+
+  print(
+      f"Nota #{pos + 1} guardada para {alumno.nombre}"
+      f" ({alumno.cedula}): {alumno.notas[pos]} | Notas: {alumno.notas}"
+  )
   if alumno.notas_registradas < CANTIDAD_NOTAS_BASE:
-    print(f"Faltan {CANTIDAD_NOTAS_BASE - alumno.notas_registradas} nota(s). Vuelva a la opción 3 con la cédula {alumno.cedula}.")
+    faltantes = CANTIDAD_NOTAS_BASE - alumno.notas_registradas
+    print(
+        f"Faltan {faltantes} nota(s). Vuelva a la opción 3 con la cédula"
+        f" {alumno.cedula} para registrar la nota #{alumno.notas_registradas + 1}."
+    )
   else:
     estado = "APROBADO" if evaluar_alumno_programa(alumno) else "REPROBADO"
-    print(f"¡3 notas completadas! Promedio: {alumno.calcular_promedio():.2f} ({estado})")
+    print(
+        f"¡3 notas completadas! Promedio: {alumno.calcular_promedio():.2f}"
+        f" ({estado})"
+    )
 
 
-def deshacer_ultimo_registro_nota(pila_notas: PilaHistorial, alumnos: list | None = None, profesores: list | None = None):
+def deshacer_ultimo_registro_nota(
+    pila_notas: PilaHistorial,
+    alumnos: list | None = None,
+    profesores: list | None = None,
+):
   if alumnos is not None and profesores is not None:
     sincronizar_estado_archivos(alumnos, profesores)
+
   ultimo = pila_notas.desapilar()
   if not ultimo:
-    print("\nNo hay registros individuales de notas para deshacer en esta sesión.")
+    print(
+        "\nNo hay registros individuales de notas para deshacer en esta sesión"
+        " (use la opción 3 primero para registrar o modificar una nota)."
+    )
     return
-  alumno = next((a for a in (alumnos or []) if a.cedula == ultimo["cedula"]), None)
+
+  cedula = ultimo["cedula"]
+  indice = ultimo["indice"]
+  nota_anterior = ultimo["nota_anterior"]
+  conteo_anterior = ultimo.get("conteo_anterior", indice)
+
+  alumno = None
+  if alumnos is not None:
+    for a in alumnos:
+      if a.cedula == cedula:
+        alumno = a
+        break
+
   if alumno is None:
-    print(f"\nNo se encontró el alumno {ultimo['cedula']} para revertir la nota.")
+    print(f"\nNo se encontró el alumno {cedula} para revertir la nota.")
     return
-  idx = ultimo["indice"]
-  if 0 <= idx < len(alumno.notas):
-    alumno.actualizar_nota(idx, ultimo["nota_anterior"])
-  alumno.notas_registradas = ultimo.get("conteo_anterior", idx)
+
+  if 0 <= indice < len(alumno.notas):
+    alumno.actualizar_nota(indice, nota_anterior)
+  alumno.notas_registradas = conteo_anterior
+
   guardar_alumnos(alumnos)
-  print(f"\nSe deshizo la nota #{idx + 1} de {alumno.nombre} (C.I: {alumno.cedula}).\nNotas actuales: {alumno.notas}")
+
+  print(
+      f"\nSe deshizo la nota #{indice + 1} de {alumno.nombre}"
+      f" (C.I: {alumno.cedula})."
+  )
+  print(f"Notas actuales: {alumno.notas}")
+
+
+def _formatear_promedio_reporte(promedio: float) -> str:
+  return f"{promedio:.1f}"
 
 
 def _construir_reporte_certificados(graduandos: list) -> str:
-  sep = "=" * 60
-  lineas = [sep, " REPORTE DE CERTIFICADOS PENDIENTES", sep, f"Total de Graduandos Registrados en cola: {len(graduandos)}", ""]
+  lineas_reporte = [
+      "=" * 60,
+      " REPORTE DE CERTIFICADOS PENDIENTES",
+      "=" * 60,
+      f"Total de Graduandos Registrados en cola: {len(graduandos)}",
+      "",
+  ]
+
   if not graduandos:
-    lineas.extend(["No hay graduandos aprobados en cola.", ""])
+    lineas_reporte.append("No hay graduandos aprobados en cola.")
+    lineas_reporte.append("")
   else:
-    for i, g in enumerate(graduandos, 1):
-      lineas.extend([f"{i}. [{g['cedula']}] {g['nombre']}", f"   - Programa: {g['programa']}", f"   - Promedio Final: {g['promedio']}", f"   - Estatus: {g['estatus']}", ""])
-  lineas.extend([sep, "* Fin del reporte - Generado por SGA-DO *"])
-  return "\n".join(lineas)
+    for idx, g in enumerate(graduandos, start=1):
+      lineas_reporte.append(f"{idx}. [{g['cedula']}] {g['nombre']}")
+      lineas_reporte.append(f"   - Programa: {g['programa']}")
+      lineas_reporte.append(f"   - Promedio Final: {g['promedio']}")
+      lineas_reporte.append(f"   - Estatus: {g['estatus']}")
+      lineas_reporte.append("")
+
+  lineas_reporte.append("=" * 60)
+  lineas_reporte.append("* Fin del reporte - Generado por SGA-DO *")
+  return "\n".join(lineas_reporte)
 
 
-def generar_cola_certificados(cola_certificados: ColaSolicitudes, alumnos: list, profesores: list, ruta_archivo_alumnos: str = ARCHIVO_ALUMNOS, ruta_archivo_certificados: str = ARCHIVO_CERTIFICADOS):
+def generar_cola_certificados(
+    cola_certificados: ColaSolicitudes,
+    alumnos: list,
+    profesores: list,
+    ruta_archivo_alumnos: str = ARCHIVO_ALUMNOS,
+    ruta_archivo_certificados: str = ARCHIVO_CERTIFICADOS,
+):
   sincronizar_estado_archivos(alumnos, profesores)
-  print("\n*************************************************\n--- Generar cola de Certificados ---\n1. Analizar alumnos aprobados y exportar certificados \n2. Ver cola actual de certificados")
+  print("\n*************************************************")
+  print("--- Generar cola de Certificados ---")
+  print("1. Analizar alumnos aprobados y exportar certificados ")
+  print("2. Ver cola actual de certificados")
   sub = input("Seleccione (1-2): ").strip()
   print("**************************************************")
+
   if sub == "1":
     alumnos_archivo = cargar_alumnos(ruta_archivo_alumnos)
     if not alumnos_archivo:
-      print(f"\nNo hay alumnos registrados en '{ruta_archivo_alumnos}' para evaluar.")
+      print(
+          f"\nNo hay alumnos registrados en '{ruta_archivo_alumnos}' para"
+          " evaluar."
+      )
       return
+
     cola_certificados.limpiar()
     cola_exportar = ColaSolicitudes()
-    for a in alumnos_archivo:
-      if evaluar_alumno_programa(a):
-        item = {"cedula": a.cedula, "nombre": a.nombre, "programa": a.tipo_programa, "promedio": f"{a.calcular_promedio():.1f}", "estatus": "APROBADO"}
-        cola_certificados.encolar(item)
-        cola_exportar.encolar(item)
+
+    for alumno in alumnos_archivo:
+      if evaluar_alumno_programa(alumno):
+        promedio = alumno.calcular_promedio()
+        datos_graduando = {
+            "cedula": alumno.cedula,
+            "nombre": alumno.nombre,
+            "programa": alumno.tipo_programa,
+            "promedio": _formatear_promedio_reporte(promedio),
+            "estatus": "APROBADO",
+        }
+        cola_certificados.encolar(datos_graduando)
+        cola_exportar.encolar(datos_graduando)
+
     graduandos = []
     while not cola_exportar.esta_vacia():
       item = cola_exportar.desencolar()
       if item is not None:
         graduandos.append(item)
-    reporte = _construir_reporte_certificados(graduandos)
-    print("\n" + reporte)
-    _escribir_atomico_texto(ruta_archivo_certificados, reporte + "\n")
-    print(f"\nReporte guardado en '{ruta_archivo_certificados}' en orden de la Solicitud.")
+
+    texto_reporte = _construir_reporte_certificados(graduandos)
+    print("\n" + texto_reporte)
+    _escribir_atomico_texto(ruta_archivo_certificados, texto_reporte + "\n")
+
+    print(
+        f"\nReporte guardado en '{ruta_archivo_certificados}' en orden de la"
+        " Solicitud."
+    )
+
   elif sub == "2":
-    print("\n" + _construir_reporte_certificados(cola_certificados.listar_todos()))
+    elementos = cola_certificados.listar_todos()
+    print("\n" + _construir_reporte_certificados(elementos))
+
   else:
     print("Opción inválida.")
 
 
+def _formatear_promedio(promedio: float) -> str:
+  return str(int(promedio)) if promedio.is_integer() else f"{promedio:.2f}"
+
+
+def _pedir_opcion_post_listado() -> str:
+  while True:
+    print("\n¿Qué desea hacer ahora?")
+    print("1. Volver al menú")
+    print("2. Salir")
+    eleccion = input("Seleccione (1 o 2): ").strip()
+    if eleccion in ("1", "2"):
+      return eleccion
+    print(
+        "Error: Solo puede ingresar el número 1 o 2 (sin letras, signos ni"
+        " otros números)."
+    )
+
+
 def mostrar_reporte_general(alumnos: list, profesores: list):
   sincronizar_estado_archivos(alumnos, profesores)
-  sep = "=" * 60
-  print(f"\n{sep}\nALUMNOS REGISTRADOS\n{sep}")
+  print("\n============================================================")
+  print("ALUMNOS REGISTRADOS")
+  print("============================================================")
   if not alumnos:
-    print(f"No hay alumnos registrados.\n{sep}")
+    print("No hay alumnos registrados.")
+    print("============================================================")
   else:
-    for i, a in enumerate(alumnos, 1):
-      prom = a.calcular_promedio()
-      estado = f"Incompleto ({a.notas_registradas}/{CANTIDAD_NOTAS_BASE})" if a.notas_registradas < CANTIDAD_NOTAS_BASE else ("Aprobo" if evaluar_alumno_programa(a) else "Reprobo")
-      prom_txt = str(int(prom)) if prom.is_integer() else f"{prom:.2f}"
-      print(f"====================================\nAlumno: alumno numero {i} - {a.nombre} (C.I: {a.cedula})\nCorreo: {a.correo}\nNotas: {', '.join(str(n) for n in a.notas)} | Promedio: {prom_txt} ({estado})\nCurso: {a.tipo_programa}\n====================================")
+    for idx, a in enumerate(alumnos, start=1):
+      promedio = a.calcular_promedio()
+      if a.notas_registradas < CANTIDAD_NOTAS_BASE:
+        estado = f"Incompleto ({a.notas_registradas}/{CANTIDAD_NOTAS_BASE})"
+      else:
+        estado = "Aprobo" if evaluar_alumno_programa(a) else "Reprobo"
+      prom_texto = _formatear_promedio(promedio)
+      notas_texto = ", ".join(str(n) for n in a.notas)
 
-  print(f"\n{sep}\nPROFESORES REGISTRADOS\n{sep}")
+      print("====================================")
+      print(f"Alumno: alumno numero {idx} - {a.nombre} (C.I: {a.cedula})")
+      print(f"Correo: {a.correo}")
+      print(f"Notas: {notas_texto} | Promedio: {prom_texto} ({estado})")
+      print(f"Curso: {a.tipo_programa}")
+      print("============================================================")
+
+  print("\n============================================================")
+  print("PROFESORES REGISTRADOS")
+  print("============================================================")
   if not profesores:
-    print(f"No hay profesores registrados.\n{sep}")
+    print("No hay profesores registrados.")
+    print("============================================================")
   else:
-    for i, p in enumerate(profesores, 1):
-      print(f"====================================\nProfesor: profesor numero {i} - {p.nombre} (C.I: {p.cedula})\nCorreo: {p.correo}\nEspecialidad: {p.especialidad}\nMateria: {p.materia}\n====================================")
-
-
-def _guardar_y_salir(alumnos: list, profesores: list):
-  guardar_alumnos(alumnos)
-  guardar_profesores(profesores)
-  print("Datos guardados correctamente.")
+    for idx, p in enumerate(profesores, start=1):
+      print("====================================")
+      print(f"Profesor: profesor numero {idx} - {p.nombre} (C.I: {p.cedula})")
+      print(f"Correo: {p.correo}")
+      print(f"Especialidad: {p.especialidad}")
+      print(f"Materia: {p.materia}")
+      print("============================================================")
 
 
 def menu_principal():
-  alumnos, profesores = [], []
+  alumnos: list = []
+  profesores: list = []
   sincronizar_estado_archivos(alumnos, profesores, forzar=True)
-  pila_notas, cola_certificados = PilaHistorial(), ColaSolicitudes()
+  pila_notas = PilaHistorial()
+  cola_certificados = ColaSolicitudes()
+
   while True:
     sincronizar_estado_archivos(alumnos, profesores)
-    print("\n============================================\n    SGA-DO: SISTEMA DIPLOMADOSONLINE\n============================================\n1. Registrar Alumno\n2. Registrar Profesor\n3. Registrar Notas a un Alumno\n4. Deshacer Último Registro de Nota\n5. Generar Cola de Certificados\n6. Mostrar Reporte General\n7. Salir\n============================================")
-    op = input("Seleccione una opción (1-7): ").strip()
-    if op == "1": registrar_alumno(alumnos, profesores)
-    elif op == "2": registrar_profesor(alumnos, profesores)
-    elif op == "3": registrar_notas_alumno(alumnos, pila_notas, profesores)
-    elif op == "4": deshacer_ultimo_registro_nota(pila_notas, alumnos, profesores)
-    elif op in ("5", "6"):
-      if op == "5": generar_cola_certificados(cola_certificados, alumnos, profesores)
-      else: mostrar_reporte_general(alumnos, profesores)
-      while True:
-        print("\n¿Qué desea hacer ahora?\n1. Volver al menú\n2. Salir")
-        sel = input("Seleccione (1 o 2): ").strip()
-        if sel in ("1", "2"): break
-        print("Error: Solo puede ingresar el número 1 o 2.")
-      if sel == "2":
-        _guardar_y_salir(alumnos, profesores)
+    print("\n============================================")
+    print("    SGA-DO: SISTEMA DIPLOMADOSONLINE")
+    print("============================================")
+    print("1. Registrar Alumno")
+    print("2. Registrar Profesor")
+    print("3. Registrar Notas a un Alumno")
+    print("4. Deshacer Último Registro de Nota")
+    print("5. Generar Cola de Certificados")
+    print("6. Mostrar Reporte General")
+    print("7. Salir")
+    print("============================================")
+
+    opcion = input("Seleccione una opción (1-7): ").strip()
+
+    if opcion == "1":
+      registrar_alumno(alumnos, profesores)
+
+    elif opcion == "2":
+      registrar_profesor(alumnos, profesores)
+
+    elif opcion == "3":
+      registrar_notas_alumno(alumnos, pila_notas, profesores)
+
+    elif opcion == "4":
+      deshacer_ultimo_registro_nota(pila_notas, alumnos, profesores)
+
+    elif opcion == "5":
+      generar_cola_certificados(cola_certificados, alumnos, profesores)
+      accion_post = _pedir_opcion_post_listado()
+      if accion_post == "2":
+        guardar_alumnos(alumnos)
+        guardar_profesores(profesores)
+        print("Datos correctamente guardados.")
         break
-    elif op == "7":
-      _guardar_y_salir(alumnos, profesores)
+
+    elif opcion == "6":
+      mostrar_reporte_general(alumnos, profesores)
+      accion_post = _pedir_opcion_post_listado()
+      if accion_post == "2":
+        guardar_alumnos(alumnos)
+        guardar_profesores(profesores)
+        print("Datos correctamente guardados.")
+        break
+
+    elif opcion == "7":
+      guardar_alumnos(alumnos)
+      guardar_profesores(profesores)
+      print("Datos guardados correctamente.")
       break
+
     else:
       print("Opción no válida. Seleccione una opción del 1 al 7.")
 
